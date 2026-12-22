@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lbryio/chainquery/apiactions/sqlguard"
 	"github.com/lbryio/chainquery/db"
 	"github.com/lbryio/lbry.go/v2/extras/api"
 	"github.com/lbryio/lbry.go/v2/extras/errors"
@@ -48,7 +49,14 @@ var MaxSQLAPITimeout int
 // SQLQueryAction returns an array of structured data matching the queried results.
 func SQLQueryAction(r *http.Request) api.Response {
 	query := r.FormValue("query")
-	query = strings.Replace(strings.ToLower(query), "select ", fmt.Sprintf("select /*+ MAX_EXECUTION_TIME(%d) */", MaxSQLAPITimeout*1000), 1)
+	if !sqlguard.IsReadOnlyQuery(query) {
+		return api.Response{Error: errors.Base("only SELECT queries are allowed on this public, read-only endpoint."), Status: http.StatusBadRequest}
+	}
+	// Inject the timeout hint after the first SELECT keyword, preserving
+	// the original query's case (string literals may be case-sensitive).
+	if i := strings.Index(strings.ToLower(query), "select"); i >= 0 {
+		query = query[:i+len("select")] + fmt.Sprintf(" /*+ MAX_EXECUTION_TIME(%d) */", MaxSQLAPITimeout*1000) + query[i+len("select"):]
+	}
 	logrus.Debugf("Query: %s", query)
 	start := time.Now()
 	result, err := db.APIQuery(query)
